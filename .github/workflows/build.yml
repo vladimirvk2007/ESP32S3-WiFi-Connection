@@ -1,0 +1,56 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install PlatformIO Core
+        run: pip install --upgrade platformio
+
+      - name: Build project
+        run: platformio run --environment yd-esp32-s3-n16r8
+
+      - name: Prepare firmware for upload
+        if: success()
+        run: |
+          mkdir -p firmware
+          cp .pio/build/yd-esp32-s3-n16r8/firmware.bin firmware/ 2>/dev/null || true
+          cp .pio/build/yd-esp32-s3-n16r8/bootloader.bin firmware/ 2>/dev/null || true
+          cp .pio/build/yd-esp32-s3-n16r8/partitions.bin firmware/ 2>/dev/null || true
+
+      - name: Upload firmware
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ESP32S3-firmware
+          path: firmware/
+          retention-days: 30
+
+      - name: Upload full build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-artifacts-full
+          path: .pio/build/yd-esp32-s3-n16r8/
+          retention-days: 7
