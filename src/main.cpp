@@ -19,16 +19,15 @@
 #include <esp_event.h>
 #include <nvs_flash.h>
 
-#include <network_provisioning/manager.h>
+#include <wifi_provisioning/manager.h>
 
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_BLE
-#include <network_provisioning/scheme_ble.h>
+#include <wifi_provisioning/scheme_ble.h>
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_BLE */
 
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_SOFTAP
-#include <network_provisioning/scheme_softap.h>
+#include <wifi_provisioning/scheme_softap.h>
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_SOFTAP */
-#include "qrcode.h"
 
 static const char *TAG = "app";
 
@@ -113,12 +112,12 @@ static EventGroupHandle_t wifi_event_group;
 static void event_handler(void *arg, esp_event_base_t event_base,
                           int32_t event_id, void *event_data)
 {
-    if (event_base == NETWORK_PROV_EVENT) {
+    if (event_base == WIFI_PROV_EVENT) {
         switch (event_id) {
-        case NETWORK_PROV_START:
+        case WIFI_PROV_START:
             ESP_LOGI(TAG, "Provisioning started");
             break;
-        case NETWORK_PROV_WIFI_CRED_RECV: {
+        case WIFI_PROV_CRED_RECV: {
             wifi_sta_config_t *wifi_sta_cfg = (wifi_sta_config_t *)event_data;
             ESP_LOGI(TAG, "Received Wi-Fi credentials"
                      "\n\tSSID     : %.*s\n\tPassword : %.*s",
@@ -128,11 +127,11 @@ static void event_handler(void *arg, esp_event_base_t event_base,
                      (const char *) wifi_sta_cfg->password);
             break;
         }
-        case NETWORK_PROV_WIFI_CRED_FAIL: {
-            network_prov_wifi_sta_fail_reason_t *reason = (network_prov_wifi_sta_fail_reason_t *)event_data;
+        case WIFI_PROV_CRED_FAIL: {
+            wifi_prov_sta_fail_reason_t *reason = (wifi_prov_sta_fail_reason_t *)event_data;
             ESP_LOGE(TAG, "Provisioning failed!\n\tReason : %s"
                      "\n\tPlease reset to factory and retry provisioning",
-                     (*reason == NETWORK_PROV_WIFI_STA_AUTH_ERROR) ?
+                     (*reason == WIFI_PROV_STA_AUTH_ERROR) ?
                      "Wi-Fi station authentication failed" : "Wi-Fi access-point not found");
 #ifdef CONFIG_EXAMPLE_RESET_PROV_MGR_ON_FAILURE
             /* Reset the state machine on provisioning failure.
@@ -142,20 +141,18 @@ static void event_handler(void *arg, esp_event_base_t event_base,
              * the maximum number of retries, the provisioning manager will reset the state machine
              * and the provisioning process will be terminated.
              */
-            network_prov_mgr_reset_wifi_sm_state_on_failure();
+            wifi_prov_mgr_reset_wifi_sm_state_on_failure();
 #endif
             break;
         }
-        case NETWORK_PROV_WIFI_CRED_SUCCESS:
+        case WIFI_PROV_CRED_SUCCESS:
             ESP_LOGI(TAG, "Provisioning successful");
             break;
-        case NETWORK_PROV_END:
+        case WIFI_PROV_END: {
             /* De-initialize manager once provisioning is finished */
-            esp_err_t err = network_prov_mgr_deinit();
-            if (err != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to de-initialize provisioning manager: %s", esp_err_to_name(err));
-            }
+            wifi_prov_mgr_deinit();
             break;
+        }
         default:
             break;
         }
@@ -306,13 +303,13 @@ void wifi_prov_app_callback(void *user_data, network_prov_cb_event_t event, void
     }
 }
 
-static const network_prov_event_handler_t wifi_prov_event_handler = {
+static const wifi_prov_event_handler_t wifi_prov_event_handler = {
     .event_cb = wifi_prov_app_callback,
     .user_data = NULL,
 };
 #endif /* CONFIG_EXAMPLE_PROV_ENABLE_APP_CALLBACK */
 
-void app_main(void)
+extern "C" void app_main(void)
 {
     /* Initialize NVS partition */
     esp_err_t ret = nvs_flash_init();
@@ -331,9 +328,13 @@ void app_main(void)
     /* Initialize the event loop */
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     wifi_event_group = xEventGroupCreate();
+    if (wifi_event_group == NULL) {
+        ESP_LOGE(TAG, "Failed to create event group");
+        return;
+    }
 
     /* Register our event handler for Wi-Fi, IP and Provisioning related events */
-    ESP_ERROR_CHECK(esp_event_handler_register(NETWORK_PROV_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_PROV_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL));
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_BLE
     ESP_ERROR_CHECK(esp_event_handler_register(PROTOCOMM_TRANSPORT_BLE_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL));
 #endif
@@ -349,19 +350,19 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
     /* Configuration for the provisioning manager */
-    network_prov_mgr_config_t config = {
+    wifi_prov_mgr_config_t config = {
 #ifdef CONFIG_EXAMPLE_RESET_PROV_MGR_ON_FAILURE
-        .network_prov_wifi_conn_cfg = {
+        .wifi_sta_cfg = {
             .wifi_conn_attempts =  CONFIG_EXAMPLE_PROV_MGR_CONNECTION_CNT,
         },
 #endif
         /* What is the Provisioning Scheme that we want ?
-         * network_prov_scheme_softap or network_prov_scheme_ble */
+         * wifi_prov_scheme_softap or wifi_prov_scheme_ble */
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_BLE
-        .scheme = network_prov_scheme_ble,
+        .scheme = wifi_prov_scheme_ble,
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_BLE */
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_SOFTAP
-        .scheme = network_prov_scheme_softap,
+        .scheme = wifi_prov_scheme_softap,
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_SOFTAP */
 #ifdef CONFIG_EXAMPLE_PROV_ENABLE_APP_CALLBACK
         .app_event_handler = wifi_prov_event_handler,
@@ -374,25 +375,25 @@ void app_main(void)
          * (in case when device is already provisioned). Choosing
          * appropriate scheme specific event handler allows the manager
          * to take care of this automatically. This can be set to
-         * NETWORK_PROV_EVENT_HANDLER_NONE when using network_prov_scheme_softap*/
+         * WIFI_PROV_EVENT_HANDLER_NONE when using wifi_prov_scheme_softap*/
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_BLE
-        .scheme_event_handler = NETWORK_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM
+        .scheme_event_handler = WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_BLE */
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_SOFTAP
-        .scheme_event_handler = NETWORK_PROV_EVENT_HANDLER_NONE
+        .scheme_event_handler = WIFI_PROV_EVENT_HANDLER_NONE
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_SOFTAP */
     };
 
     /* Initialize provisioning manager with the
      * configuration parameters set above */
-    ESP_ERROR_CHECK(network_prov_mgr_init(config));
+    ESP_ERROR_CHECK(wifi_prov_mgr_init(config));
 
     bool provisioned = false;
 #ifdef CONFIG_EXAMPLE_RESET_PROVISIONED
-    network_prov_mgr_reset_wifi_provisioning();
+    wifi_prov_mgr_reset_wifi_provisioning();
 #else
     /* Let's find out if the device is provisioned */
-    ESP_ERROR_CHECK(network_prov_mgr_is_wifi_provisioned(&provisioned));
+    ESP_ERROR_CHECK(wifi_prov_mgr_is_provisioned(&provisioned));
 
 #endif
     /* If device is not yet provisioned start provisioning service */
@@ -407,69 +408,74 @@ void app_main(void)
         char service_name[12];
         get_device_service_name(service_name, sizeof(service_name));
 
+        /* Declare security parameters outside ifdef blocks to avoid scope issues */
+        wifi_prov_security_t security = WIFI_PROV_SECURITY_1;
+        void *sec_params = NULL;
+        const char *username = NULL;
+        const char *pop = NULL;
+
 #ifdef CONFIG_EXAMPLE_PROV_SECURITY_VERSION_1
         /* What is the security level that we want (0, 1, 2):
-         *      - NETWORK_PROV_SECURITY_0 is simply plain text communication.
-         *      - NETWORK_PROV_SECURITY_1 is secure communication which consists of secure handshake
+         *      - WIFI_PROV_SECURITY_0 is simply plain text communication.
+         *      - WIFI_PROV_SECURITY_1 is secure communication which consists of secure handshake
          *          using X25519 key exchange and proof of possession (pop) and AES-CTR
          *          for encryption/decryption of messages.
-         *      - NETWORK_PROV_SECURITY_2 SRP6a based authentication and key exchange
+         *      - WIFI_PROV_SECURITY_2 SRP6a based authentication and key exchange
          *        + AES-GCM encryption/decryption of messages
          */
-        network_prov_security_t security = NETWORK_PROV_SECURITY_1;
+        wifi_prov_security_t security = WIFI_PROV_SECURITY_1;
 
         /* Do we want a proof-of-possession (ignored if Security 0 is selected):
          *      - this should be a string with length > 0
          *      - NULL if not used
          */
-        const char *pop = "abcd1234";
+        pop = "abcd1234";
 
         /* This is the structure for passing security parameters
          * for the protocomm security 1.
          */
-        network_prov_security1_params_t *sec_params = pop;
-
-        const char *username  = NULL;
+        sec_params = (void *)pop;
+        username = NULL;
 
 #elif CONFIG_EXAMPLE_PROV_SECURITY_VERSION_2
-        network_prov_security_t security = NETWORK_PROV_SECURITY_2;
+        security = WIFI_PROV_SECURITY_2;
         /* The username must be the same one, which has been used in the generation of salt and verifier */
 
 #if CONFIG_EXAMPLE_PROV_SEC2_DEV_MODE
         /* This pop field represents the password that will be used to generate salt and verifier.
          * The field is present here in order to generate the QR code containing password.
          * In production this password field shall not be stored on the device */
-        const char *username  = EXAMPLE_PROV_SEC2_USERNAME;
-        const char *pop = EXAMPLE_PROV_SEC2_PWD;
+        username  = EXAMPLE_PROV_SEC2_USERNAME;
+        pop = EXAMPLE_PROV_SEC2_PWD;
 #elif CONFIG_EXAMPLE_PROV_SEC2_PROD_MODE
         /* The username and password shall not be embedded in the firmware,
          * they should be provided to the user by other means.
          * e.g. QR code sticker */
-        const char *username  = NULL;
-        const char *pop = NULL;
+        username = NULL;
+        pop = NULL;
 #endif
         /* This is the structure for passing security parameters
          * for the protocomm security 2.
          * If dynamically allocated, sec2_params pointer and its content
-         * must be valid till NETWORK_PROV_END event is triggered.
+         * must be valid till WIFI_PROV_END event is triggered.
          */
-        network_prov_security2_params_t sec2_params = {};
+        static wifi_prov_security2_params_t sec2_params = {};
 
         ESP_ERROR_CHECK(example_get_sec2_salt(&sec2_params.salt, &sec2_params.salt_len));
         ESP_ERROR_CHECK(example_get_sec2_verifier(&sec2_params.verifier, &sec2_params.verifier_len));
 
-        network_prov_security2_params_t *sec_params = &sec2_params;
+        sec_params = (void *)&sec2_params;
 #endif
         /* What is the service key (could be NULL)
          * This translates to :
-         *     - Wi-Fi password when scheme is network_prov_scheme_softap
+         *     - Wi-Fi password when scheme is wifi_prov_scheme_softap
          *          (Minimum expected length: 8, maximum 64 for WPA2-PSK)
-         *     - simply ignored when scheme is network_prov_scheme_ble
+         *     - simply ignored when scheme is wifi_prov_scheme_ble
          */
         const char *service_key = NULL;
 
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_BLE
-        /* This step is only useful when scheme is network_prov_scheme_ble. This will
+        /* This step is only useful when scheme is wifi_prov_scheme_ble. This will
          * set a custom 128 bit UUID which will be included in the BLE advertisement
          * and will correspond to the primary GATT service that provides provisioning
          * endpoints as GATT characteristics. Each GATT characteristic will be
@@ -488,7 +494,7 @@ void app_main(void)
         /* If your build fails with linker errors at this point, then you may have
          * forgotten to enable the BT stack or BTDM BLE settings in the SDK (e.g. see
          * the sdkconfig.defaults in the example project) */
-        network_prov_scheme_ble_set_service_uuid(custom_service_uuid);
+        wifi_prov_scheme_ble_set_service_uuid(custom_service_uuid);
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_BLE */
 
         /* An optional endpoint that applications can create if they expect to
@@ -496,39 +502,39 @@ void app_main(void)
          * The endpoint name can be anything of your choice.
          * This call must be made before starting the provisioning.
          */
-        network_prov_mgr_endpoint_create("custom-data");
+        wifi_prov_mgr_endpoint_create("custom-data");
 
         /* Do not stop and de-init provisioning even after success,
          * so that we can restart it later. */
 #ifdef CONFIG_EXAMPLE_REPROVISIONING
-        network_prov_mgr_disable_auto_stop(1000);
+        wifi_prov_mgr_disable_auto_stop(1000);
 #endif
         /* Start provisioning service */
-        ESP_ERROR_CHECK(network_prov_mgr_start_provisioning(security, (const void *) sec_params, service_name, service_key));
+        ESP_ERROR_CHECK(wifi_prov_mgr_start_provisioning(security, (const void *) sec_params, service_name, service_key));
 
         /* The handler for the optional endpoint created above.
          * This call must be made after starting the provisioning, and only if the endpoint
          * has already been created above.
          */
-        network_prov_mgr_endpoint_register("custom-data", custom_prov_data_handler, NULL);
+        wifi_prov_mgr_endpoint_register("custom-data", custom_prov_data_handler, NULL);
 
         /* Uncomment the following to wait for the provisioning to finish and then release
          * the resources of the manager. Since in this case de-initialization is triggered
          * by the default event loop handler, we don't need to call the following */
-        // network_prov_mgr_wait();
-        // network_prov_mgr_deinit();
+        // wifi_prov_mgr_wait();
+        // wifi_prov_mgr_deinit();
         /* Print QR code for provisioning */
 #ifdef CONFIG_EXAMPLE_PROV_TRANSPORT_BLE
-        wifi_prov_print_qr(service_name, username, pop, PROV_TRANSPORT_BLE);
+        // wifi_prov_print_qr(service_name, username, pop, PROV_TRANSPORT_BLE);
 #else /* CONFIG_EXAMPLE_PROV_TRANSPORT_SOFTAP */
-        wifi_prov_print_qr(service_name, username, pop, PROV_TRANSPORT_SOFTAP);
+        // wifi_prov_print_qr(service_name, username, pop, PROV_TRANSPORT_SOFTAP);
 #endif /* CONFIG_EXAMPLE_PROV_TRANSPORT_BLE */
     } else {
         ESP_LOGI(TAG, "Already provisioned, starting Wi-Fi STA");
 
         /* We don't need the manager as device is already provisioned,
          * so let's release it's resources */
-        ESP_ERROR_CHECK(network_prov_mgr_deinit());
+        wifi_prov_mgr_deinit();
 
         ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL));
         /* Start Wi-Fi station */
@@ -547,7 +553,7 @@ void app_main(void)
         }
 
         /* Resetting provisioning state machine to enable re-provisioning */
-        network_prov_mgr_reset_wifi_sm_state_for_reprovision();
+        wifi_prov_mgr_reset_wifi_sm_state_for_reprovision();
 
         /* Wait for Wi-Fi connection */
         xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_EVENT, true, true, portMAX_DELAY);
@@ -558,5 +564,4 @@ void app_main(void)
         vTaskDelay(1000 / portTICK_PERIOD_MS);
     }
 #endif
-
 }
