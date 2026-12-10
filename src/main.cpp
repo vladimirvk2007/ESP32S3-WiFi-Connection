@@ -12,7 +12,7 @@
 #define QUEUE_LENGTH 11
 #define ARRAY_SIZE(arr) (sizeof(arr) / sizeof((arr)[0]))
 #define HEARTBEAT_TASK_PERIOD_MS 1000
-#define LED_TASK_PERIOD_MS 100
+#define LED_TASK_PERIOD_MS 1000
 
 static const char* TAG_LED_TASK = "LED_TASK";
 static const char* TAG_HEARTBEAT = "HEARTBEAT";
