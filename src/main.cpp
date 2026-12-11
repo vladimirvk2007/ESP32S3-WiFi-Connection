@@ -8,189 +8,283 @@
 #include <esp_log.h>
 #include <esp_wifi.h>
 #include <esp_event.h>
+#include <esp_netif.h>
 #include <nvs_flash.h>
+#include <nvs.h>
 
-#include <wifi_provisioning/manager.h>
-#include <wifi_provisioning/scheme_softap.h>
+#include <esp_http_server.h>
 
 static const char *TAG = "app";
 
 #define WIFI_CONNECTED_EVENT BIT0
-#define WIFI_DISCONNECTED_EVENT BIT1
 
 static EventGroupHandle_t wifi_event_group;
+static TaskHandle_t clear_nvs_task_handle = NULL;
+
+static void clear_nvs_task(void *param)
+{
+    /* Чекаємо 5 секунд після встановлення зв'язку */
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    ESP_LOGI(TAG, "Видаляємо дані WiFi з NVS через 5 секунд після підключення...");
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("wifi_cfg", NVS_READWRITE, &handle);
+    if (err == ESP_OK) {
+        nvs_erase_all(handle);
+        nvs_commit(handle);
+        nvs_close(handle);
+        ESP_LOGI(TAG, "✓ Дані WiFi видалені з NVS. Пристрій готовий до нового налаштування");
+    } else {
+        ESP_LOGE(TAG, "Помилка при видаленні даних: %s", esp_err_to_name(err));
+    }
+
+    clear_nvs_task_handle = NULL;
+    vTaskDelete(NULL);
+}
+
+/* HTML форма для введення SSID та пароля */
+static const char *HTML_FORM =
+    "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+    "<title>Налаштування Wi-Fi</title>"
+    "<style>"
+    "body { font-family: Arial, sans-serif; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }"
+    ".container { background: white; padding: 40px; border-radius: 10px; box-shadow: 0 10px 25px rgba(0,0,0,0.2); max-width: 400px; width: 100%; }"
+    "h2 { color: #333; text-align: center; }"
+    "form { display: flex; flex-direction: column; }"
+    "label { font-weight: bold; margin-top: 15px; color: #333; }"
+    "input[type='text'], input[type='password'] { padding: 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; margin-top: 5px; }"
+    "input[type='submit'] { padding: 12px; background: #667eea; color: white; border: none; border-radius: 4px; font-size: 16px; cursor: pointer; margin-top: 20px; }"
+    "input[type='submit']:hover { background: #764ba2; }"
+    "</style>"
+    "</head><body>"
+    "<div class='container'>"
+    "<h2>🌐 Налаштування ESP32-S3 Wi-Fi</h2>"
+    "<form action='/save' method='POST'>"
+    "<label>Імя мережи (SSID):</label>"
+    "<input type='text' name='ssid' required>"
+    "<label>Пароль:</label>"
+    "<input type='password' name='pass'>"
+    "<input type='submit' value='Зберегти і підключитися'>"
+    "</form>"
+    "</div>"
+    "</body></html>";
+
+/* Збереження параметрів Wi-Fi в NVS */
+static esp_err_t save_wifi_creds_to_nvs(const char *ssid, const char *pass)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("wifi_cfg", NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Помилка при відкритті NVS: %s", esp_err_to_name(err));
+        return err;
+    }
+
+    nvs_set_str(handle, "ssid", ssid);
+    nvs_set_str(handle, "pass", pass);
+    err = nvs_commit(handle);
+    nvs_close(handle);
+
+    if (err == ESP_OK) {
+        ESP_LOGI(TAG, "Дані Wi-Fi збережені в NVS");
+    }
+    return err;
+}
+
+/* GET / — повертаємо HTML-форму користувачу */
+static esp_err_t root_get_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_send(req, HTML_FORM, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+/* POST /save — приймаємо дані форми та пишемо в NVS */
+static esp_err_t save_post_handler(httpd_req_t *req)
+{
+    char buf[256] = {0};
+    int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    if (ret <= 0) {
+        return ESP_FAIL;
+    }
+    buf[ret] = '\0';
+
+    char ssid[33] = {0};
+    char pass[65] = {0};
+
+    /* Витягуємо значення полів форми */
+    httpd_query_key_value(buf, "ssid", ssid, sizeof(ssid));
+    httpd_query_key_value(buf, "pass", pass, sizeof(pass));
+
+    ESP_LOGI(TAG, "Зберігаємо в NVS -> SSID: %s", ssid);
+    save_wifi_creds_to_nvs(ssid, pass);
+
+    /* Відповідаємо користувачу */
+    const char *resp = "<h3>✓ Дані збережені! Пристрій перезавантажується і намагається підключитись...</h3>";
+    httpd_resp_send(req, resp, HTTPD_RESP_USE_STRLEN);
+
+    /* Невелика затримка, щоб браузер отримав відповідь, потім перезавантаження */
+    vTaskDelay(pdMS_TO_TICKS(1500));
+    esp_restart();
+    return ESP_OK;
+}
+
+/* Запуск веб-сервера */
+static httpd_handle_t start_webserver(void)
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    httpd_handle_t server = NULL;
+
+    if (httpd_start(&server, &config) == ESP_OK) {
+        httpd_uri_t uri_get = {
+            .uri      = "/",
+            .method   = HTTP_GET,
+            .handler  = root_get_handler,
+            .user_ctx = NULL
+        };
+        httpd_uri_t uri_post = {
+            .uri      = "/save",
+            .method   = HTTP_POST,
+            .handler  = save_post_handler,
+            .user_ctx = NULL
+        };
+        httpd_register_uri_handler(server, &uri_get);
+        httpd_register_uri_handler(server, &uri_post);
+        ESP_LOGI(TAG, "Веб-сервер запущений на порту 80");
+        return server;
+    }
+    ESP_LOGE(TAG, "Помилка при запуску веб-сервера");
+    return NULL;
+}
+
+/* Завантаження параметрів Wi-Fi з NVS */
+static esp_err_t load_wifi_creds_from_nvs(char *ssid, size_t ssid_len, char *pass, size_t pass_len)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("wifi_cfg", NVS_READONLY, &handle);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "NVS не знайдена (перший запуск)");
+        return err;
+    }
+
+    err = nvs_get_str(handle, "ssid", ssid, &ssid_len);
+    if (err == ESP_OK) {
+        nvs_get_str(handle, "pass", pass, &pass_len);
+    }
+    nvs_close(handle);
+    return err;
+}
 
 static void event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
-    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
-        esp_wifi_connect();
-        xEventGroupClearBits(wifi_event_group, WIFI_CONNECTED_EVENT);
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t* event = (ip_event_got_ip_t*) event_data;
-        ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "✓ Отримано IP-адресу: " IPSTR, IP2STR(&event->ip_info.ip));
         xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_EVENT);
-    } else if (event_base == WIFI_PROV_EVENT) {
-        switch (event_id) {
-            case WIFI_PROV_START:
-                ESP_LOGI(TAG, "Provisioning started");
-                break;
-            case WIFI_PROV_CRED_RECV: {
-                wifi_sta_config_t *sta_cfg = (wifi_sta_config_t *)event_data;
-                ESP_LOGI(TAG, "Received Wi-Fi credentials - SSID: %s", (const char *)sta_cfg->ssid);
-                break;
-            }
-            case WIFI_PROV_CRED_FAIL: {
-                wifi_prov_sta_fail_reason_t *reason = (wifi_prov_sta_fail_reason_t *)event_data;
-                ESP_LOGE(TAG, "Provisioning failed - Reason: %d", *reason);
-                break;
-            }
-            case WIFI_PROV_CRED_SUCCESS:
-                ESP_LOGI(TAG, "Provisioning successful!");
-                break;
-            case WIFI_PROV_END:
-                ESP_LOGI(TAG, "Provisioning ended");
-                wifi_prov_mgr_deinit();
-                break;
-            default:
-                break;
+
+        /* Запускаємо таск для видалення даних з NVS через 5 секунд після підключення */
+        if (clear_nvs_task_handle == NULL) {
+            ESP_LOGI(TAG, "Запущений таск для видалення даних WiFi через 5 секунд...");
+            xTaskCreate(clear_nvs_task, "clear_nvs_task", 2048, NULL, tskIDLE_PRIORITY + 1, &clear_nvs_task_handle);
         }
+    } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
+        ESP_LOGI(TAG, "Відключено від WiFi, спроба повторного підключення...");
+        esp_wifi_connect();
     }
-}
-
-static void get_device_service_name(char *service_name, size_t max)
-{
-    uint8_t eth_mac[6];
-    esp_wifi_get_mac(WIFI_IF_STA, eth_mac);
-    snprintf(service_name, max, "PROV_%02X%02X%02X", eth_mac[3], eth_mac[4], eth_mac[5]);
-}
-
-static void reset_provisioning(void)
-{
-    /* Видаляємо провіжінінг дані */
-    wifi_prov_mgr_reset_sm_state_on_failure();
-    wifi_prov_mgr_reset_provisioning();
-
-    /* Також очищуємо NVS Flash повністю для WiFi конфігурації */
-    nvs_handle_t nvs_handle;
-    esp_err_t ret = nvs_open("nvs.wifi_prov_mgr", NVS_READWRITE, &nvs_handle);
-    if (ret == ESP_OK) {
-        nvs_erase_all(nvs_handle);
-        nvs_commit(nvs_handle);
-        nvs_close(nvs_handle);
-    }
-
-    ESP_LOGI(TAG, "Provisioning data cleared successfully");
-}
-
-static void wifi_prov_print_qr(const char *name, const char *pop, const char *transport)
-{
-    if (!name || !transport) {
-        ESP_LOGW(TAG, "Cannot generate QR code");
-        return;
-    }
-
-    printf("\n");
-    printf("╔════════════════════════════════════════════════╗\n");
-    printf("║      WiFi Provisioning Information             ║\n");
-    printf("╠════════════════════════════════════════════════╣\n");
-    printf("║                                                ║\n");
-    printf("║ SSID (Network Name):                           ║\n");
-    printf("║   %s\n", name);
-    printf("║                                                ║\n");
-    printf("║ To provision WiFi:                             ║\n");
-    printf("║ 1. Connect to network: %s\n", name);
-    printf("║ 2. Open browser and go to: http://192.168.4.1  ║\n");
-    printf("║ 3. Follow the provisioning steps               ║\n");
-    printf("║                                                ║\n");
-    printf("╚════════════════════════════════════════════════╝\n");
-    printf("\n");
 }
 
 extern "C" void app_main(void)
 {
-    /* Initialize NVS partition */
+    /* Ініціалізація NVS */
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
-        ESP_ERROR_CHECK(nvs_flash_init());
+        ret = nvs_flash_init();
     }
+    ESP_ERROR_CHECK(ret);
 
-    /* Initialize TCP/IP */
+    /* Ініціалізація мережевого стека та циклу подій */
     ESP_ERROR_CHECK(esp_netif_init());
-
-    /* Initialize the event loop */
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     wifi_event_group = xEventGroupCreate();
-    if (wifi_event_group == NULL) {
-        ESP_LOGE(TAG, "Failed to create event group");
-        return;
-    }
 
-    /* Register event handlers */
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_PROV_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, NULL));
-
-    /* Initialize Wi-Fi */
-    esp_netif_create_default_wifi_sta();
-    esp_netif_create_default_wifi_ap();
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
 
-    /* Configuration for the provisioning manager - SoftAP only */
-    wifi_prov_mgr_config_t config = {
-        .scheme = wifi_prov_scheme_softap,
-        .scheme_event_handler = WIFI_PROV_EVENT_HANDLER_NONE,
-    };
+    /* Завантажуємо збережені параметри Wi-Fi */
+    char ssid[33] = {0};
+    char pass[65] = {0};
+    esp_err_t wifi_err = load_wifi_creds_from_nvs(ssid, sizeof(ssid), pass, sizeof(pass));
 
-    /* Initialize provisioning manager */
-    ESP_ERROR_CHECK(wifi_prov_mgr_init(config));
+    if (wifi_err == ESP_OK && strlen(ssid) > 0) {
+        /* Параметри знайдені, підключаємось до роутера */
+        ESP_LOGI(TAG, "Знайдені збережені параметри Wi-Fi, підключаємось до: %s", ssid);
 
-    bool provisioned = false;
-    /* Check if device is provisioned */
-    ESP_ERROR_CHECK(wifi_prov_mgr_is_provisioned(&provisioned));
+        /* Створюємо тільки STA інтерфейс */
+        esp_netif_create_default_wifi_sta();
 
-    /* If device is not yet provisioned start provisioning service */
-    if (!provisioned) {
-        ESP_LOGI(TAG, "Starting provisioning");
+        wifi_config_t wifi_config = {0};
+        strlcpy((char*)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid));
+        strlcpy((char*)wifi_config.sta.password, pass, sizeof(wifi_config.sta.password));
 
-        char service_name[12];
-        get_device_service_name(service_name, sizeof(service_name));
-
-        /* Start provisioning with SoftAP (security level 1) */
-        ESP_ERROR_CHECK(wifi_prov_mgr_start_provisioning(WIFI_PROV_SECURITY_1, NULL, service_name, NULL));
-
-        ESP_LOGI(TAG, "Provisioning started with SoftAP");
-        ESP_LOGI(TAG, "Connect to WiFi network: %s", service_name);
-        ESP_LOGI(TAG, "Then visit http://192.168.4.1 in your browser");
-
-        /* Print QR code for provisioning */
-        wifi_prov_print_qr(service_name, NULL, "softap");
-    } else {
-        ESP_LOGI(TAG, "Already provisioned, connecting to saved WiFi");
-
-        /* Device is already provisioned, start WiFi connection */
-        wifi_prov_mgr_deinit();
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
         ESP_ERROR_CHECK(esp_wifi_start());
-    }
 
-    /* Wait for Wi-Fi connection */
-    xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_EVENT, true, true, portMAX_DELAY);
+        /* Чекаємо підключення до роутера */
+        EventBits_t bits = xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_EVENT, false, true, pdMS_TO_TICKS(10000));
+        if (bits & WIFI_CONNECTED_EVENT) {
+            ESP_LOGI(TAG, "ESP32-S3 успішно підключена до WiFi!");
+        } else {
+            ESP_LOGE(TAG, "Помилка при підключенні до WiFi, запускаємо AP для налаштування");
+            start_webserver();
+            while (1) {
+                vTaskDelay(pdMS_TO_TICKS(1000));
+            }
+        }
+    } else {
+        /* Параметри не знайдені, запускаємо SoftAP для налаштування через браузер */
+        ESP_LOGI(TAG, "Параметри Wi-Fi не знайдені. Запуск точки доступу для налаштування.");
 
-    /* TODO: ВИДАЛИ ЦІ РЯДКИ КОЛИ ЗАКІНЧИШ ТЕСТУВАННЯ!
-       На даний момент автоматично видаляємо провіжінінг дані після підключення */
-    /*vTaskDelay(1000 / portTICK_PERIOD_MS);
-    ESP_LOGI(TAG, "Clearing provisioning data...");
-    reset_provisioning();
-    vTaskDelay(2000 / portTICK_PERIOD_MS);
-    esp_restart();*/
+        /* Створюємо тільки AP інтерфейс */
+        esp_netif_create_default_wifi_ap();
 
-    /* Main loop */
-    while (1) {
-        vTaskDelay(5000 / portTICK_PERIOD_MS);
+        wifi_config_t ap_config = {0};
+        strlcpy((char*)ap_config.ap.ssid, "ESP32-S3-SETUP", sizeof(ap_config.ap.ssid));
+        ap_config.ap.authmode = WIFI_AUTH_OPEN;
+        ap_config.ap.channel = 1;
+        ap_config.ap.max_connection = 4;
+
+        ESP_LOGI(TAG, "Встановлюємо режим AP");
+        ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+
+        ESP_LOGI(TAG, "Встановлюємо конфігурацію AP");
+        ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap_config));
+
+        ESP_LOGI(TAG, "Відключаємо режим енергозбереження");
+        ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
+
+        ESP_LOGI(TAG, "Запускаємо WiFi");
+        ESP_ERROR_CHECK(esp_wifi_start());
+
+        /* Невелика затримка для стабілізації AP */
+        vTaskDelay(pdMS_TO_TICKS(500));
+
+        ESP_LOGI(TAG, "✓ Точка доступу запущена!");
+        ESP_LOGI(TAG, "SSID: ESP32-S3-SETUP");
+        ESP_LOGI(TAG, "IP: 192.168.4.1");
+        ESP_LOGI(TAG, "Відкрийте браузер на http://192.168.4.1");
+
+        start_webserver();
+
+        /* Нескінченний цикл, потім пристрій перезавантажиться після збереження параметрів */
+        while (1) {
+            vTaskDelay(pdMS_TO_TICKS(5000));
+        }
     }
 }
