@@ -66,6 +66,24 @@ static void get_device_service_name(char *service_name, size_t max)
     snprintf(service_name, max, "PROV_%02X%02X%02X", eth_mac[3], eth_mac[4], eth_mac[5]);
 }
 
+static void reset_provisioning(void)
+{
+    /* Видаляємо провіжінінг дані */
+    wifi_prov_mgr_reset_sm_state_on_failure();
+    wifi_prov_mgr_reset_provisioning();
+
+    /* Також очищуємо NVS Flash повністю для WiFi конфігурації */
+    nvs_handle_t nvs_handle;
+    esp_err_t ret = nvs_open("nvs.wifi_prov_mgr", NVS_READWRITE, &nvs_handle);
+    if (ret == ESP_OK) {
+        nvs_erase_all(nvs_handle);
+        nvs_commit(nvs_handle);
+        nvs_close(nvs_handle);
+    }
+
+    ESP_LOGI(TAG, "Provisioning data cleared successfully");
+}
+
 static void wifi_prov_print_qr(const char *name, const char *pop, const char *transport)
 {
     if (!name || !transport) {
@@ -73,38 +91,20 @@ static void wifi_prov_print_qr(const char *name, const char *pop, const char *tr
         return;
     }
 
-    char payload[150];
-    snprintf(payload, sizeof(payload), "wifi:ssid=%s;sec=WPA;password=%s;;", name, pop ? pop : "");
-
     printf("\n");
-    printf("╔══════════════════════════════════════════╗\n");
-    printf("║   WiFi Provisioning - QR Code             ║\n");
-    printf("╚══════════════════════════════════════════╝\n");
-    printf("\n");
-    printf("Scan this QR code with provisioning app:\n");
-    printf("\n");
-    printf("██████████████████████████████████████████\n");
-    printf("██          ▄▄▄▄▄▄▄  ▀██ █▀██  ▄▄▄▄▄▄▄  ██\n");
-    printf("██  █████████ ▀██▀ ███████  ██ █████████  ██\n");
-    printf("██  █ ▄▄▄ █ ▄▄▀▀██████  █▀▀ ▀█ ▄▄▄ █  ██\n");
-    printf("██  █ ███ █ ███ ▄▄▄  █▀▄ ██ ▄█ ███ █  ██\n");
-    printf("██  █▄▄▄▄▄█ ▀▀██▀▄█▀▀██▀▄█ ▄█ ▄▄▄▄▄█  ██\n");
-    printf("██           ▀██▀ ▄ ██ ▀██ ██           ██\n");
-    printf("██ ▄▄▄▄▀██████▀▄█▄▄▄  ▀▀▀ █▄██ ▀▀███  ██\n");
-    printf("██ ██▀████████████▀██▀▀██████████████  ██\n");
-    printf("██ ▀▀▀▀▀██████▀██ ▀▀▀███▀▀▀ █▀▀▀██▄  ██\n");
-    printf("██       ██████████ █ █ ███▀ ▀▄████▄  ██\n");
-    printf("██ ▀▀▀▀▀▀▀███▀▀ ▀▀▀▄▀██ ▄█▄▀███▄█ █  ██\n");
-    printf("██ ▄███▄▄▄▀██████▄▀█▀██▀▀██▀▄▄▄▄▄  ██\n");
-    printf("██▀█▀▀████▀████ ▀▀██▀▄█ █▄█ ▀▀▀▀▀  ██\n");
-    printf("██▄█████████████▀▄█▀█  █▀█ ▄▄▄  ██\n");
-    printf("██ ▄▄▄▄▄  ▀▀▀▀██▀▄█▀▀▀▀▄▀ ▄█ █████████  ██\n");
-    printf("██ █   █ ▄█████▀▄▀▀█  █▀▀▄█ █ ▀▀████  ██\n");
-    printf("██ █▄▄▄█ ███▄▄▄▀██▀▀██▀███ ▀███▀▀▀  ██\n");
-    printf("██▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄\n");
-    printf("\n");
-    printf("SSID: %s\n", name);
-    printf("Visit: http://192.168.4.1\n");
+    printf("╔════════════════════════════════════════════════╗\n");
+    printf("║      WiFi Provisioning Information             ║\n");
+    printf("╠════════════════════════════════════════════════╣\n");
+    printf("║                                                ║\n");
+    printf("║ SSID (Network Name):                           ║\n");
+    printf("║   %s\n", name);
+    printf("║                                                ║\n");
+    printf("║ To provision WiFi:                             ║\n");
+    printf("║ 1. Connect to network: %s\n", name);
+    printf("║ 2. Open browser and go to: http://192.168.4.1  ║\n");
+    printf("║ 3. Follow the provisioning steps               ║\n");
+    printf("║                                                ║\n");
+    printf("╚════════════════════════════════════════════════╝\n");
     printf("\n");
 }
 
@@ -181,9 +181,16 @@ extern "C" void app_main(void)
     /* Wait for Wi-Fi connection */
     xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_EVENT, true, true, portMAX_DELAY);
 
+    /* TODO: ВИДАЛИ ЦІ РЯДКИ КОЛИ ЗАКІНЧИШ ТЕСТУВАННЯ!
+       На даний момент автоматично видаляємо провіжінінг дані після підключення */
+    /*vTaskDelay(1000 / portTICK_PERIOD_MS);
+    ESP_LOGI(TAG, "Clearing provisioning data...");
+    reset_provisioning();
+    vTaskDelay(2000 / portTICK_PERIOD_MS);
+    esp_restart();*/
+
     /* Main loop */
     while (1) {
-        ESP_LOGI(TAG, "Connected to WiFi!");
         vTaskDelay(5000 / portTICK_PERIOD_MS);
     }
 }
