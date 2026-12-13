@@ -38,26 +38,26 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     if (event_base == NETWORK_PROV_EVENT) {
         switch (event_id) {
             case NETWORK_PROV_START:
-                ESP_LOGI(TAG, "SoftAP провіжинінг запущено. Підключіться до Wi-Fi плати.");
+                ESP_LOGI(TAG, "SoftAP provisioning started. Connect to the device's Wi-Fi network.");
                 break;
             case NETWORK_PROV_WIFI_CRED_RECV: {
                 wifi_sta_config_t *wifi_sta_cfg = (wifi_sta_config_t *)event_data;
-                ESP_LOGI(TAG, "Отримано налаштування домашньої мережі -> SSID: %s", (const char *)wifi_sta_cfg->ssid);
+                ESP_LOGI(TAG, "Received home Wi-Fi credentials -> SSID: %s", (const char *)wifi_sta_cfg->ssid);
                 break;
             }
             case NETWORK_PROV_WIFI_CRED_FAIL: {
                 network_prov_wifi_sta_fail_reason_t *reason = (network_prov_wifi_sta_fail_reason_t *)event_data;
-                ESP_LOGE(TAG, "Помилка підключення (%s). Спробуйте ще раз...",
-                         (*reason == NETWORK_PROV_WIFI_STA_AUTH_ERROR) ? "Невірний пароль" : "Мережу не знайдено");
+                ESP_LOGE(TAG, "Wi-Fi connection failed (%s). Please try again...",
+                         (*reason == NETWORK_PROV_WIFI_STA_AUTH_ERROR) ? "Incorrect password" : "Network not found");
                 network_prov_mgr_reset_wifi_sm_state_on_failure();
                 break;
             }
             case NETWORK_PROV_WIFI_CRED_SUCCESS:
-                ESP_LOGI(TAG, "Успішно підключено до роутера!");
+                ESP_LOGI(TAG, "Successfully connected to the router.");
                 break;
             case NETWORK_PROV_END:
                 network_prov_mgr_deinit();
-                ESP_LOGI(TAG, "Точку доступу провіжинінгу вимкнено.");
+                ESP_LOGI(TAG, "Provisioning access point stopped.");
                 break;
             default:
                 break;
@@ -68,7 +68,7 @@ static void event_handler(void *arg, esp_event_base_t event_base,
                 esp_wifi_connect();
                 break;
             case WIFI_EVENT_STA_DISCONNECTED:
-                ESP_LOGW(TAG, "Втрачено з'єднання з Wi-Fi. Перепідключення...");
+                ESP_LOGW(TAG, "Wi-Fi connection lost. Reconnecting...");
                 esp_wifi_connect();
                 break;
             default:
@@ -76,7 +76,7 @@ static void event_handler(void *arg, esp_event_base_t event_base,
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-        ESP_LOGI(TAG, "Отримано IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "Got IP address: " IPSTR, IP2STR(&event->ip_info.ip));
         xEventGroupSetBits(wifi_event_group, WIFI_CONNECTED_BIT);
     }
 }
@@ -97,7 +97,7 @@ static void button_reset_task(void *pvParameters) {
         if (gpio_get_level(RESET_BUTTON_GPIO) == 0) {
             hold_time += 100;
             if (hold_time >= RESET_HOLD_MS) {
-                ESP_LOGW(TAG, "Скидання налаштувань Wi-Fi та перезавантаження...");
+                ESP_LOGW(TAG, "Resetting Wi-Fi provisioning and restarting...");
                 network_prov_mgr_reset_wifi_provisioning();
                 esp_restart();
             }
@@ -147,7 +147,7 @@ extern "C" void app_main(void) {
     ESP_ERROR_CHECK(network_prov_mgr_is_wifi_provisioned(&provisioned));
 
     if (!provisioned) {
-        ESP_LOGI(TAG, "Запуск режиму SoftAP Provisioning...");
+        ESP_LOGI(TAG, "Starting SoftAP provisioning...");
         char service_name[16];
         get_device_service_name(service_name, sizeof(service_name));
 
@@ -157,17 +157,17 @@ extern "C" void app_main(void) {
             service_name,
             PROV_AP_PASSWORD
         ));
-        ESP_LOGI(TAG, "Wi-Fi мережа: %s | Пароль Wi-Fi: %s | PIN (PoP): %s",
+        ESP_LOGI(TAG, "Provisioning Wi-Fi: %s | Wi-Fi password: %s | Proof of Possession (PoP): %s",
                  service_name, PROV_AP_PASSWORD, PROV_POP);
     } else {
-        ESP_LOGI(TAG, "Підключення до збереженої мережі Wi-Fi...");
+        ESP_LOGI(TAG, "Connecting to the saved Wi-Fi network...");
         network_prov_mgr_deinit();
         ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
         ESP_ERROR_CHECK(esp_wifi_start());
     }
 
     xEventGroupWaitBits(wifi_event_group, WIFI_CONNECTED_BIT, false, true, portMAX_DELAY);
-    ESP_LOGI(TAG, "Готово до роботи!");
+    ESP_LOGI(TAG, "Ready.");
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(10000));
